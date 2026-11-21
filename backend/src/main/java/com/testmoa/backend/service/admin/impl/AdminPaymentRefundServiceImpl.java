@@ -71,7 +71,7 @@ public class AdminPaymentRefundServiceImpl implements AdminPaymentRefundService 
     }
 
     @Override
-    public AdminPaymentRefundResponse refund(Long paymentId) {
+    public AdminPaymentRefundResponse refund(Long adminId, Long paymentId) {
         Long userId = transaction.execute(status -> paymentRepository.findUserIdByPaymentId(paymentId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND)));
 
@@ -109,7 +109,7 @@ public class AdminPaymentRefundServiceImpl implements AdminPaymentRefundService 
                         .orElseThrow(() -> new BusinessException(ErrorCode.INTERNAL_ERROR));
                 LocalDateTime now = LocalDateTime.now(clock);
                 Subscription refunded = payment.getSubscription();
-                payment.refund(now);
+                payment.refund(adminId, now);
                 refunded.cancel();
                 pullLaterPeriods(userId, refunded, now);
                 return new AdminPaymentRefundResponse(paymentId, payment.getStatus(), payment.getRefundedAt());

@@ -181,6 +181,8 @@ class AdminPaymentRefundTest {
         assertEquals(walletsBefore, walletCount());
         // 환불 시각이 결제 행에 남는다
         assertNotNull(jdbc.queryForObject("select refunded_at from payments where id = ?", LocalDateTime.class, payment.getId()));
+        // #276-S5 환불한 운영자가 남는다
+        assertEquals(admin.getId(), jdbc.queryForObject("select refunded_by from payments where id = ?", Long.class, payment.getId()));
     }
 
     @Test

@@ -17,6 +17,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
+import java.util.Map;
 import java.util.List;
 
 /**
@@ -26,6 +27,11 @@ import java.util.List;
 @Service
 @Transactional(readOnly = true)
 public class AdminSubscriptionServiceImpl implements AdminSubscriptionService {
+
+    static final String DEFAULT_GRANT_REASON = "시연용 부여";
+    static final String DEFAULT_REVOKE_REASON = "시연용 해제";
+    private static final int REASON_MAX = 200;
+    private static final String REASON_TOO_LONG = "사유는 200자 이하로 적어 주세요";
 
     private final UserRepository userRepository;
     private final PlanRepository planRepository;
@@ -51,7 +57,7 @@ public class AdminSubscriptionServiceImpl implements AdminSubscriptionService {
 
     @Override
     @Transactional
-    public AdminSubscriptionResponse grant(AdminSubscriptionGrantRequest request) {
+    public AdminSubscriptionResponse grant(Long adminId, AdminSubscriptionGrantRequest request) {
         User user = requireByEmailForUpdate(request.email());
         if (user.getRole() == Role.ADMIN) {
             throw new BusinessException(ErrorCode.FORBIDDEN, "운영자 계정은 구독 대상이 아니에요");
@@ -68,18 +74,28 @@ public class AdminSubscriptionServiceImpl implements AdminSubscriptionService {
                 .max(LocalDateTime::compareTo)
                 .orElse(now);
         subscriptionRepository.save(Subscription.builder()
-                .user(user).plan(plan).startAt(startAt).endAt(startAt.plusDays(plan.getPeriodDays())).build());
+                .user(user).plan(plan).startAt(startAt).endAt(startAt.plusDays(plan.getPeriodDays()))
+                .grantedBy(adminId).grantReason(reasonOr(request.reason(), DEFAULT_GRANT_REASON)).build());
         return responseOf(user);
     }
 
     @Override
     @Transactional
-    public AdminSubscriptionResponse revoke(String email) {
+    public AdminSubscriptionResponse revoke(Long adminId, String email, String reason) {
+        // 부여 요청의 @Size(max = 200)와 같은 규칙이다. 해제는 쿼리 값으로 받아 여기서 본다
+        if (reason != null && reason.trim().length() > REASON_MAX) {
+            throw new BusinessException(ErrorCode.INVALID_INPUT, REASON_TOO_LONG, Map.of("reason", REASON_TOO_LONG));
+        }
+        String recorded = reasonOr(reason, DEFAULT_REVOKE_REASON);
         User user = requireByEmailForUpdate(email);
         if (user.getRole() != Role.ADMIN) {
-            unfinished(user, LocalDateTime.now()).forEach(Subscription::cancel);
+            unfinished(user, LocalDateTime.now()).forEach(subscription -> subscription.revoke(adminId, recorded));
         }
         return responseOf(user);
+    }
+
+    private static String reasonOr(String reason, String fallback) {
+        return reason == null || reason.isBlank() ? fallback : reason.trim();
     }
 
     private AdminSubscriptionResponse responseOf(User user) {

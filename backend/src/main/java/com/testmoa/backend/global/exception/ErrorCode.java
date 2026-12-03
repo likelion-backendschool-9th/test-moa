@@ -59,6 +59,7 @@ public enum ErrorCode {
     PG_CANCEL_FAILED(HttpStatus.BAD_GATEWAY, "결제 취소에 실패했어요"),
     PG_APPROVE_CANCELED(HttpStatus.INTERNAL_SERVER_ERROR, "결제를 저장하지 못해 결제를 취소했어요. 다시 결제해 주세요"),
     PAYMENT_NOT_REFUNDABLE(HttpStatus.CONFLICT, "환불할 수 없는 결제예요"),
+    PAYMENT_ATTEMPT_NOT_RESOLVABLE(HttpStatus.CONFLICT, "처리 완료로 바꿀 수 없는 결제 시도예요"),
 
     // 모집
     RECRUITMENT_NOT_CANCELLABLE(HttpStatus.CONFLICT, "지금은 모집을 취소할 수 없어요"),

@@ -33,7 +33,8 @@ public class PaymentAttempt {
         APPROVED,   // 승인하고 결제·구독까지 저장함
         FAILED,     // PG가 승인을 거절함
         CANCELED,   // PG가 승인했지만 저장이 실패해 PG 승인을 취소함(#274)
-        NEEDS_REVIEW // PG가 승인했고 저장도 취소도 실패해 운영자가 봐야 함(#274)
+        NEEDS_REVIEW, // PG가 승인했고 저장도 취소도 실패해 운영자가 봐야 함(#274)
+        RESOLVED    // 운영자가 PG에서 확인하고 처리를 마침. 처리한 운영자와 사유가 남는다(#274, PR #277 리뷰)
     }
 
     @Id
@@ -69,6 +70,12 @@ public class PaymentAttempt {
     // 카카오페이는 준비 때 받은 tid, 토스는 승인 때 쓴 paymentKey
     @Column(length = 200)
     private String pgTransactionId;
+
+    // 멈춘 시도를 처리 완료로 바꾼 운영자의 회원 id와 사유(#276과 같은 방식)
+    private Long resolvedBy;
+
+    @Column(length = 200)
+    private String resolveReason;
 
     @CreationTimestamp
     @Column(nullable = false, updatable = false)
@@ -122,5 +129,17 @@ public class PaymentAttempt {
     public void needsReview(String pgTransactionId) {
         this.status = Status.NEEDS_REVIEW;
         this.pgTransactionId = pgTransactionId;
+    }
+
+    /** 운영자가 볼 시도인지. NEEDS_REVIEW이거나 기준 시각보다 오래 APPROVING이다(조회 목록과 같은 기준) */
+    public boolean isStuck(LocalDateTime threshold) {
+        return status == Status.NEEDS_REVIEW || (status == Status.APPROVING && updatedAt.isBefore(threshold));
+    }
+
+    /** 운영자가 PG에서 확인하고 처리를 마쳤다. 처리한 운영자와 사유를 남긴다 */
+    public void resolve(Long adminId, String reason) {
+        this.status = Status.RESOLVED;
+        this.resolvedBy = adminId;
+        this.resolveReason = reason;
     }
 }

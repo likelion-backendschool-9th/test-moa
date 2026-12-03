@@ -11,7 +11,9 @@
 
 ## 정한 것 (#275)
 - **환불 대상은 PG 현금 결제만이다.** `provider`가 있는 `CASH` 결제다. 크레딧 결제(`provider` 없음)와 PG 연동 전의 현금 결제는 400 `INVALID_INPUT`이다(문구: "카카오페이·토스페이로 결제한 건만 환불할 수 있어요").
-- **환불은 전액이다.** 결제 한 건 = 구독 한 건([entities.md](entities.md), 구독 1 : 결제 1)이라 환불하면 그 구독을 해제한다. 같은 회원의 다른 구독은 그대로 둔다.
+- **환불은 전액이다.** 결제 한 건 = 구독 한 건([entities.md](entities.md), 구독 1 : 결제 1)이라 환불하면 그 구독을 해제한다. 같은 회원의 다른 구독은 해제하지 않는다.
+- **뒤에 이어 붙은 구독은 비게 된 만큼 앞으로 당긴다.** 미리 결제한 구독은 앞 구독의 끝부터 시작하므로, 앞 구독을 환불하면 그 사이가 빈다. 회원이 돈을 낸 뒤 구독을 바로 쓰게 하려고, 환불한 구독의 쓰지 않은 길이(환불 시각 또는 시작 시각 중 늦은 때부터 끝까지)만큼 그 끝 이후에 시작하는 `ACTIVE` 구독의 시작·끝을 앞으로 옮긴다. 길이는 그대로다. 이미 끝난 구독을 환불하면 빈 곳이 없어 옮기지 않는다(PR #278 리뷰).
+- **환불 시각을 결제 행에 남긴다.** `payments.refunded_at`(null 허용, 환불을 마칠 때 채움). 응답의 `refundedAt`도 이 값이다. 시각은 서비스의 `Clock`으로 정한다(PR #278 리뷰).
 - **크레딧은 건드리지 않는다.** PG 현금 결제는 크레딧을 쓰지 않으므로 지갑·장부는 바뀌지 않는다.
 - **상태를 둘 더한다.** `Payment.Status`에 `REFUNDING`(환불 진행 중)과 `REFUND_FAILED`(PG 취소가 거절돼 되돌림)를 더한다. 기존 `REFUNDED` 값을 처음 쓴다. `ddl-auto: update`는 기존 허용 값 제약(`payments_status_check`, 지금은 `COMPLETED`·`REFUNDED`뿐)을 고치지 않으므로 배포 전에 아래 SQL을 테스트 서버와 로컬에서 한 번 실행한다(#274의 `payment_attempts_status_check`와 같은 경우, [pg-approve-recovery.md](pg-approve-recovery.md)).
 
@@ -40,7 +42,7 @@ alter table payments add constraint payments_status_check
 - Given 카카오페이로 결제한 `COMPLETED` 결제와 그 `ACTIVE` 구독, 가짜 PG
 - When  운영자가 `POST /api/v1/admin/payments/{id}/refund`
 - Then  200이고 가짜 PG의 취소가 그 거래 식별자로 한 번 불렸다
-- Then  결제는 `REFUNDED`, 구독은 `CANCELLED`이고 회원의 구독 상태가 구독 중이 아니다. 지갑·장부는 그대로다
+- Then  결제는 `REFUNDED`이고 `refunded_at`이 남는다. 구독은 `CANCELLED`이고 회원의 구독 상태가 구독 중이 아니다. 지갑·장부는 그대로다
 - 토스 결제도 같다
 
 #275-S2 이미 환불한 결제를 다시 환불하면 거절한다 [테스트]
@@ -71,10 +73,11 @@ alter table payments add constraint payments_status_check
 - When  토큰이 없다
 - Then  401
 
-#275-S7 같은 회원의 다른 구독은 환불로 해제되지 않는다 [테스트]
+#275-S7 같은 회원의 다른 구독은 해제되지 않고, 뒤에 이어진 구독은 앞으로 당겨진다 [테스트]
 - Given 같은 회원의 이어 붙은 두 결제(구독 두 건)
 - When  앞의 결제를 환불한다
 - Then  그 구독만 `CANCELLED`이고 다른 구독은 `ACTIVE`로 남는다
+- Then  뒤 구독은 환불한 시각부터 시작하고 길이(30일)는 그대로다
 
 #275-S8 환불 중에 같은 회원이 결제하거나 운영자가 구독을 해제해도 순서가 지켜진다 [테스트]
 - Given 환불 처리 중(회원 행을 잠근 구간)인 회원
@@ -95,6 +98,11 @@ alter table payments add constraint payments_status_check
 - Given 환불해 `REFUNDED`가 되었거나 `REFUNDING`인 결제가 있는 회원
 - Then  구독 화면의 결제 내역 줄에 "환불됨"·"환불 중"이 붙고 금액에 취소선이 그어진다. 그 줄이 여는 결제 내용 화면에는 구독 혜택 안내 대신 "환불된 결제예요."("환불을 처리하고 있어요.")와 "상태" 줄이 보인다. `REFUND_FAILED`와 상태가 없는 옛 응답은 정상 결제로 보인다
 - 표시는 프론트 화면이며 서버는 이미 결제 이력 응답에 `status`를 준다. 화면은 [subscription.md](../../frontend/payment/subscription.md)에 적었다
+
+#275-S12 이미 끝난 구독의 결제를 환불하면 뒤 구독은 당기지 않는다 [테스트]
+- Given 이미 끝난 구독의 PG 결제, 지금 쓰고 있는 같은 회원의 다른 구독
+- When  끝난 구독의 결제를 환불한다
+- Then  지금 구독의 시작·끝이 그대로다
 
 ## 범위 밖
 부분 환불, 크레딧 결제의 환불, 운영자 환불 화면(프론트), 회원의 환불 신청, 환불 수수료·정산.

@@ -244,7 +244,7 @@ List<Plan> findCurrentPlans();
 | `user` | `user_id` | FK → users | 불가 | 구독자 |
 | `plan` | `plan_id` | FK → plans | 불가 | 산 당시 플랜 행 |
 | `startAt` | `start_at` | datetime | 불가 | 이 기간 시작 |
-| `endAt` | `end_at` | datetime | 불가 | 이 기간 끝. 만들 때 정하고 고치지 않음 |
+| `endAt` | `end_at` | datetime | 불가 | 이 기간 끝. 만들 때 정하고 고치지 않음 (고침 #275: 앞 기간을 환불하면 시작과 함께 앞으로 당긴다) |
 | `status` | `status` | enum | 불가 | 만들 때 `ACTIVE`(빌더 고정), 환불 시 `CANCELLED` |
 
 | 규칙 | 내용 |
@@ -288,6 +288,7 @@ List<Plan> findCurrentPlans();
 | `amount` | `amount` | Integer | 불가 | 결제 금액 |
 | `paidAt` | `paid_at` | datetime | 불가 | 결제 일시 |
 | `status` | `status` | enum | 불가 | 만들 때 `COMPLETED`(빌더 고정), 환불 시 `REFUNDED` |
+| `refundedAt` | `refunded_at` | datetime | 가능 | 환불을 마친 시각. 환불하지 않았으면 null (#275) |
 
 구독 결제 차감 예(9,000, 이벤트 3,000·적립 6,000):
 

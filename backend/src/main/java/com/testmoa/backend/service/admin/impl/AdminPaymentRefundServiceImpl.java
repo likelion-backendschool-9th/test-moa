@@ -155,7 +155,8 @@ public class AdminPaymentRefundServiceImpl implements AdminPaymentRefundService 
             if (canceled) {
                 return complete(adminId, userId, payment);
             }
-            payment.failRefund();
+            // 처리한 건이 조회 목록에서 빠지도록 REFUND_FAILED가 아니라 COMPLETED로 돌린다. COMPLETED도 다시 환불할 수 있다
+            payment.keepCompleted();
             return new AdminPaymentRefundResponse(paymentId, payment.getStatus(), null);
         });
     }

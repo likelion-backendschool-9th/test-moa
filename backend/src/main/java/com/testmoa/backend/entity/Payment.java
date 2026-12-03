@@ -138,4 +138,9 @@ public class Payment {
     public void failRefund() {
         this.status = Status.REFUND_FAILED;
     }
+
+    /** 운영자가 PG에서 취소되지 않은 것을 확인해 환불을 접는다. 결제 완료로 돌아가 다시 환불할 수 있다 */
+    public void keepCompleted() {
+        this.status = Status.COMPLETED;
+    }
 }

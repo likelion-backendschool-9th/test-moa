@@ -43,6 +43,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
@@ -170,6 +171,24 @@ class AdminActionRecordTest {
         for (Map<String, Object> row : subscriptionRows()) {
             assertEquals(admin.getId(), ((Number) row.get("revoked_by")).longValue());
         }
+    }
+
+    @Test
+    @DisplayName("#276-S2 해제 사유를 주면 앞뒤 공백을 지워 남기고, 201자면 400이며 구독이 그대로다")
+    void revokeRecordsReason() throws Exception {
+        grant(grantBody("")).andExpect(status().isCreated());
+        mvc.perform(delete("/api/v1/admin/subscriptions").param("email", member.getEmail()).param("reason", "가".repeat(201))
+                        .header("Authorization", bearer(admin)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error.fields.reason").exists());
+        assertEquals("ACTIVE", subscriptionRows().get(0).get("status"));
+
+        mvc.perform(delete("/api/v1/admin/subscriptions").param("email", member.getEmail()).param("reason", " 이용 종료 ")
+                        .header("Authorization", bearer(admin)))
+                .andExpect(status().isOk());
+        Map<String, Object> row = subscriptionRows().get(0);
+        assertEquals("CANCELLED", row.get("status"));
+        assertEquals("이용 종료", row.get("revoke_reason"));
     }
 
     @Test

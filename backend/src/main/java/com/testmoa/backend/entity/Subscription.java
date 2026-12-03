@@ -38,7 +38,7 @@ public class Subscription {
     @Column(nullable = false)
     private LocalDateTime startAt;
 
-    // 이 이용 기간의 만료 일시(startAt + periodDays). 만들 때 정하고 고치지 않는다
+    // 이 이용 기간의 만료 일시(startAt + periodDays). 만들 때 정하고, 앞 기간이 환불되면 시작과 함께 당긴다(#275)
     @Column(nullable = false)
     private LocalDateTime endAt;
 
@@ -87,5 +87,16 @@ public class Subscription {
      */
     public void cancel() {
         this.status = Status.CANCELLED;
+    }
+
+    /**
+     * 앞 기간이 환불돼 비게 된 만큼 이 기간을 앞으로 당긴다(#275). 길이는 그대로다.
+     *
+     * @param by 당길 길이. 0 이하면 바꾸지 않는다
+     */
+    public void moveEarlier(java.time.Duration by) {
+        if (by.isNegative() || by.isZero()) return;
+        this.startAt = startAt.minus(by);
+        this.endAt = endAt.minus(by);
     }
 }

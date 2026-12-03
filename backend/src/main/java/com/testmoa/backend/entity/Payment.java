@@ -58,6 +58,9 @@ public class Payment {
     @Column(nullable = false)
     private LocalDateTime paidAt;
 
+    // 환불을 마친 시각. 환불하지 않았으면 null(PR #278 리뷰)
+    private LocalDateTime refundedAt;
+
     // 결제 상태(COMPLETED, REFUNDING, REFUNDED, REFUND_FAILED)
     @Enumerated(EnumType.STRING)
     @Column(nullable = false)
@@ -121,9 +124,10 @@ public class Payment {
         this.status = Status.REFUNDING;
     }
 
-    /** PG 취소가 끝나 환불을 마친다 */
-    public void refund() {
+    /** PG 취소가 끝나 환불을 마친다. 마친 시각을 남긴다 */
+    public void refund(LocalDateTime now) {
         this.status = Status.REFUNDED;
+        this.refundedAt = now;
     }
 
     /** PG가 취소를 거절해 환불을 되돌린다 */

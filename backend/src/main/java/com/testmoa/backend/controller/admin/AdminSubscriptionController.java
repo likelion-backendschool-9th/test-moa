@@ -48,12 +48,13 @@ public class AdminSubscriptionController {
         return ApiResponse.ok(subscriptionService.grant(adminId, request));
     }
 
-    @Operation(summary = "구독 해제", description = "끝나지 않은 구독 기간을 모두 취소한다(CANCELLED). 뺄 구독이 없어도 같은 결과다")
+    @Operation(summary = "구독 해제", description = "끝나지 않은 구독 기간을 모두 취소한다(CANCELLED). 뺄 구독이 없어도 같은 결과다. reason(선택, 200자 이하)이 비면 \"시연용 해제\"를 남긴다")
     @DeleteMapping
     public ApiResponse<AdminSubscriptionResponse> revoke(
             @Parameter(hidden = true) @AuthenticationPrincipal Long adminId,
-            @RequestParam String email
+            @RequestParam String email,
+            @RequestParam(required = false) String reason
     ) {
-        return ApiResponse.ok(subscriptionService.revoke(adminId, email));
+        return ApiResponse.ok(subscriptionService.revoke(adminId, email, reason));
     }
 }

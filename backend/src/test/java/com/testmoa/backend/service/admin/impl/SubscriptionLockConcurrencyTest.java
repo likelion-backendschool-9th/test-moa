@@ -184,7 +184,7 @@ class SubscriptionLockConcurrencyTest {
         Plan plan = savePlan();
         User user = subscribedUserWithWallet(plan);
 
-        payWhileAdminRuns(user, plan, () -> adminSubscriptionService.revoke(1L, user.getEmail()));
+        payWhileAdminRuns(user, plan, () -> adminSubscriptionService.revoke(1L, user.getEmail(), null));
 
         // 결제가 먼저 끝난 뒤 해제가 그 기간까지 취소한다. 해제 뒤에 미래에 시작하는 ACTIVE 기간만 남으면 안 된다
         Integer active = jdbc.queryForObject(

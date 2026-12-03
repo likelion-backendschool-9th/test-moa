@@ -14,7 +14,9 @@
 - **시도 상태를 둘 더한다.** `CANCELED`(PG 취소까지 마침)와 `NEEDS_REVIEW`(취소도 실패해 사람이 봐야 함). 이미 `APPROVING`에 멈춘 옛 시도는 바꾸지 않고 조회 대상에 포함한다. 새 값은 컬럼에 문자열로 들어가지만, `ddl-auto: update`는 기존 허용 값 제약(`payment_attempts_status_check`)을 고치지 않는다. 그대로면 `CANCELED`·`NEEDS_REVIEW` 저장이 제약에 막혀 보상이 실패하므로 아래 "DB 변경"의 SQL을 배포 전에 한 번 실행한다.
 - **취소 호출은 `PaymentGateway`에 `cancel`을 더해 한다.** 카카오페이는 `tid`, 토스는 `paymentKey`(`Approved.pgTransactionId`)로 전액 취소한다. 구현은 `KakaoPayGateway`, `TossPaymentsGateway`이고 가짜 구현도 같이 고친다. 이 호출은 환불(#275)도 쓴다.
 - **토스 취소는 멱등 키를 보내고, 이미 취소된 결제는 성공으로 본다.** `Idempotency-Key: cancel-<주문번호>`를 보내 재시도가 두 번 취소하지 않게 하고, `ALREADY_CANCELED_PAYMENT` 응답은 보상이 목표한 상태이므로 성공으로 처리한다. 토스는 `cancelAmount`를 보내지 않으면 전액 취소다.
-- **취소가 실패해도 예외를 삼키지 않는다.** 시도를 `NEEDS_REVIEW`로 바꾸고 오류 로그에 시도 id·주문번호·provider를 남긴다. 사용자에게는 결제 실패 오류(500)를 그대로 돌려준다.
+- **취소에 성공하면 다시 결제하라고 알린다.** 시도를 `CANCELED`로 바꾸고 500 `PG_APPROVE_CANCELED`("결제를 저장하지 못해 결제를 취소했어요. 다시 결제해 주세요")를 준다. 원래 예외는 오류 로그에 남긴다. 서버 오류만 보면 회원이 돈이 빠져나갔다고 여겨 문의하거나 다시 결제할 수 있어서다(PR #277 리뷰).
+- **취소가 실패해도 예외를 삼키지 않는다.** 시도를 `NEEDS_REVIEW`로 바꾸고 오류 로그에 시도 id·주문번호·provider를 남긴다. 사용자에게는 원래 오류(500)를 그대로 돌려준다.
+- **취소 전에 저장이 정말 실패했는지 다시 본다.** ③의 커밋이 DB에 반영된 뒤 응답 전에 연결이 끊기면 예외가 나도 결제·구독은 저장돼 있다. 그래서 취소하기 전에 새 트랜잭션으로 시도를 다시 읽어, 이미 `APPROVED`면 취소하지 않고 오류 로그만 남긴 채 원래 예외를 돌려준다. 다시 읽지 못하면 저장되지 않은 것으로 보고 취소한다(PR #277 리뷰).
 - **멈춘 시도 조회 API를 운영자에게 준다.** `GET /api/v1/admin/payment-attempts/stuck`가 기준 시간보다 오래된 `APPROVING`과 모든 `NEEDS_REVIEW`를 최신순으로 돌려준다. 기준 시간은 설정 `payment.stuck-minutes`(기본 15분, 시도 유효 시간 10분보다 길게). `/api/v1/admin/**`은 SecurityConfig가 ADMIN만 허용한다.
 - **보상 중 중복 승인은 막힌다.** 시도가 `APPROVING`인 동안 같은 시도의 둘째 승인은 이미 막혀 있다(#249). 보상이 끝나 `CANCELED`가 되면 그 시도는 다시 승인할 수 없다.
 
@@ -44,12 +46,12 @@ alter table payment_attempts add constraint payment_attempts_status_check
 #274-S1 승인 뒤 저장이 실패하면 PG 취소를 부르고 구독은 켜지지 않는다 [테스트]
 - Given `PENDING` 시도 하나, 가짜 PG가 승인을 돌려주고 결제·구독 저장에서 예외가 난다
 - When  `POST /api/v1/my/subscription/checkout/approve`
-- Then  500이고, 가짜 PG의 취소가 그 거래 식별자로 한 번 불렸다
+- Then  500 `PG_APPROVE_CANCELED`이고, 가짜 PG의 취소가 그 거래 식별자로 한 번 불렸다
 - Then  시도는 `CANCELED`이고 결제·구독 행도 크레딧 장부 변화도 없다
 
 #274-S2 취소도 실패하면 `NEEDS_REVIEW`로 남고 로그가 남는다 [테스트]
 - Given 승인 성공, 저장 실패, 가짜 PG의 취소도 실패
-- Then  500이고 시도는 `NEEDS_REVIEW`다
+- Then  원래 오류(500)이고 시도는 `NEEDS_REVIEW`다
 - Then  오류 로그에 시도 id·주문번호·provider가 남는다
 
 #274-S3 정상 결제는 바뀌지 않는다 [테스트]
@@ -84,6 +86,11 @@ alter table payment_attempts add constraint payment_attempts_status_check
 - Then  각 PG에서 결제창 승인 뒤 오류 응답이 오고, PG 테스트 결제 내역이 취소로 보이며, `payment_attempts`가 `CANCELED`이고 구독이 없다
 - 조작을 되돌린 뒤 정상 결제가 그대로 되는 것도 확인한다
 - 확인함(2026-11-21, 로컬 `docker compose`, 개발용 키): `payments`에 일시적으로 실패하는 제약을 걸고 카카오페이 두 번, 토스 한 번 결제했다. 세 시도 모두 승인 뒤 저장이 실패했고 `CANCELED`가 되었으며(PG 취소가 성공해야 이 값이 된다), 결제·구독 행은 생기지 않았다. 오류 로그에는 시도 id·provider·주문번호가 남았다. 조작은 되돌렸다
+
+#274-S9 저장이 실제로 커밋됐는데 응답 전에 오류가 나면 취소하지 않는다 [테스트]
+- Given 가짜 PG가 승인하고, 결제·구독 저장은 커밋된 뒤 커밋 응답 단계에서 예외가 난다
+- Then  원래 예외가 나고 PG 취소는 불리지 않는다
+- Then  시도는 `APPROVED`이고 구독이 만들어져 있다
 
 ## 범위 밖
 환불(#275), 운영자 처리자 기록(#276), 운영자 화면, 멈춘 시도를 주기적으로 다시 처리하는 스케줄러, 부분 취소.

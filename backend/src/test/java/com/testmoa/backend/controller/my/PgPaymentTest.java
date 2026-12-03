@@ -24,11 +24,14 @@ import com.testmoa.backend.repository.PlanRepository;
 import com.testmoa.backend.repository.SubscriptionRepository;
 import com.testmoa.backend.repository.UserRepository;
 import com.testmoa.backend.service.my.PgPaymentService;
+import jakarta.persistence.EntityManager;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
@@ -70,7 +73,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
- * 구독 현금 결제의 준비·승인(#249-S1~S8, S10~S12)과 승인 뒤 저장 실패 복구(#274-S1·S2·S4·S5). PG 서버는 부르지 않고 두 게이트웨이를 가짜로 바꿔 끼운다.
+ * 구독 현금 결제의 준비·승인(#249-S1~S8, S10~S12)과 승인 뒤 저장 실패 복구(#274-S1~S5·S9). PG 서버는 부르지 않고 두 게이트웨이를 가짜로 바꿔 끼운다.
  * 승인이 여러 번 커밋하는 흐름이라 테스트 트랜잭션을 쓰지 않고, 만든 데이터는 끝나면 지운다.
  */
 @SpringBootTest
@@ -90,6 +93,7 @@ class PgPaymentTest {
     @Autowired PaymentProperties paymentProperties;
     @Autowired PgPaymentService pgPaymentService;
     @Autowired JdbcTemplate jdbc;
+    @Autowired EntityManager entityManager;
     @MockitoBean KakaoPayGateway kakaoPay;
     @MockitoBean TossPaymentsGateway tossPay;
     @MockitoSpyBean PaymentRepository paymentRepository;
@@ -494,9 +498,10 @@ class PgPaymentTest {
         String orderId = readied(user, "KAKAO_PAY");
         doThrow(new IllegalStateException("결제 저장 실패")).when(paymentRepository).save(any(Payment.class));
 
-        assertThrows(IllegalStateException.class,
+        BusinessException e = assertThrows(BusinessException.class,
                 () -> pgPaymentService.approve(user.getId(), new PgApproveRequest(orderId, "pg-token-1", null, null)));
 
+        assertEquals(ErrorCode.PG_APPROVE_CANCELED, e.getErrorCode());
         verify(kakaoPay).approve(any());
         assertEquals("CANCELED", attemptStatus(orderId));
         assertEquals(0, count("subscriptions", "user_id = ?", user.getId()));
@@ -514,7 +519,8 @@ class PgPaymentTest {
                     ? new PgApproveRequest(orderId, "pg-token-1", null, null)
                     : new PgApproveRequest(orderId, null, "PK-1", 10000);
 
-            assertThrows(IllegalStateException.class, () -> pgPaymentService.approve(user.getId(), request));
+            BusinessException e = assertThrows(BusinessException.class, () -> pgPaymentService.approve(user.getId(), request));
+            assertEquals(ErrorCode.PG_APPROVE_CANCELED, e.getErrorCode());
 
             PaymentGateway gateway = provider.equals("KAKAO_PAY") ? kakaoPay : tossPay;
             ArgumentCaptor<PaymentGateway.CancelCommand> captor = ArgumentCaptor.forClass(PaymentGateway.CancelCommand.class);
@@ -594,7 +600,7 @@ class PgPaymentTest {
         User user = saveUser(Role.USER);
         String orderId = readied(user, "KAKAO_PAY");
         doThrow(new IllegalStateException("결제 저장 실패")).when(paymentRepository).save(any(Payment.class));
-        assertThrows(IllegalStateException.class,
+        assertThrows(BusinessException.class,
                 () -> pgPaymentService.approve(user.getId(), new PgApproveRequest(orderId, "pg-token-1", null, null)));
 
         approve(user, kakaoApproval(orderId))
@@ -603,6 +609,33 @@ class PgPaymentTest {
 
         verify(kakaoPay, times(1)).approve(any());
         assertEquals("CANCELED", attemptStatus(orderId));
+    }
+
+    @Test
+    @DisplayName("#274-S9 저장이 커밋됐는데 응답 전에 오류가 나면 PG 승인을 취소하지 않고 결제·구독은 그대로다")
+    void doesNotCancelWhenSaveActuallyCommitted() throws Exception {
+        User user = saveUser(Role.USER);
+        String orderId = readied(user, "KAKAO_PAY");
+        // 결제 행은 실제로 저장하고, 커밋이 끝난 뒤에 오류를 낸다(커밋 응답 전에 연결이 끊긴 경우)
+        doAnswer(invocation -> {
+            Payment saved = invocation.getArgument(0);
+            entityManager.persist(saved);
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    throw new IllegalStateException("커밋 뒤 연결 끊김");
+                }
+            });
+            return saved;
+        }).when(paymentRepository).save(any(Payment.class));
+
+        IllegalStateException e = assertThrows(IllegalStateException.class,
+                () -> pgPaymentService.approve(user.getId(), new PgApproveRequest(orderId, "pg-token-1", null, null)));
+
+        assertEquals("커밋 뒤 연결 끊김", e.getMessage());
+        verify(kakaoPay, never()).cancel(any());
+        assertEquals("APPROVED", attemptStatus(orderId));
+        assertEquals(1, count("subscriptions", "user_id = ?", user.getId()));
     }
 
     private void seedPayment(User user, LocalDateTime paidAt) {

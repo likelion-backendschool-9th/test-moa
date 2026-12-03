@@ -5,7 +5,7 @@
 이슈: [#274](https://github.com/likelion-backendschool-9th/test-moa/issues/274). 요구·시나리오는 `#274-S…`부터 센다. 결제 승인의 세 토막과 시도 상태는 [pg-checkout.md](pg-checkout.md)(#249), 도메인 결정은 [README.md](README.md).
 
 ## 한눈에
-- 끝나면: PG가 승인한 뒤 우리 쪽 결제·구독 저장이 실패해도 그 결제는 PG에서 취소되고 구독은 켜지지 않는다. 취소까지 실패한 건은 `NEEDS_REVIEW`로 남아 운영자가 조회할 수 있다.
+- 끝나면: PG가 승인한 뒤 우리 쪽 결제·구독 저장이 실패해도 그 결제는 PG에서 취소되고 구독은 켜지지 않는다. 취소까지 실패한 건은 `NEEDS_REVIEW`로 남아 운영자가 조회하고, PG에서 처리한 뒤 처리 완료(`RESOLVED`)로 바꿀 수 있다.
 - 선행: #249(PG 연동), #71(결제 실행), #204(회원 행 잠금).
 - 이 이슈 범위 밖: 환불(#275), 처리자 기록(#276), 운영자 화면, 멈춘 시도를 주기적으로 다시 처리하는 스케줄러.
 
@@ -18,17 +18,18 @@
 - **취소가 실패해도 예외를 삼키지 않는다.** 시도를 `NEEDS_REVIEW`로 바꾸고 오류 로그에 시도 id·주문번호·provider를 남긴다. 사용자에게는 원래 오류(500)를 그대로 돌려준다.
 - **취소 전에 저장이 정말 실패했는지 다시 본다.** ③의 커밋이 DB에 반영된 뒤 응답 전에 연결이 끊기면 예외가 나도 결제·구독은 저장돼 있다. 그래서 취소하기 전에 새 트랜잭션으로 시도를 다시 읽어, 이미 `APPROVED`면 취소하지 않고 오류 로그만 남긴 채 원래 예외를 돌려준다. 다시 읽지 못하면 저장되지 않은 것으로 보고 취소한다(PR #277 리뷰).
 - **멈춘 시도 조회 API를 운영자에게 준다.** `GET /api/v1/admin/payment-attempts/stuck`가 기준 시간보다 오래된 `APPROVING`과 모든 `NEEDS_REVIEW`를 최신순으로 돌려준다. 기준 시간은 설정 `payment.stuck-minutes`(기본 15분, 시도 유효 시간 10분보다 길게). `/api/v1/admin/**`은 SecurityConfig가 ADMIN만 허용한다.
+- **운영자가 처리를 마친 시도는 `RESOLVED`로 바꾼다(PR #277 리뷰).** 그대로 두면 PG에서 직접 취소한 뒤에도 조회 목록에 남아 처리한 건과 처리할 건이 섞인다. `POST /api/v1/admin/payment-attempts/{attemptId}/resolve`가 조회 목록에 나오는 시도(`NEEDS_REVIEW`, 기준 시간보다 오래된 `APPROVING`)만 바꾸고, 그 밖은 409 `PAYMENT_ATTEMPT_NOT_RESOLVABLE`이다. 처리한 운영자와 사유는 #276과 같은 방식으로 `resolved_by`·`resolve_reason`에 남긴다. 사유는 본문 `reason`(선택, 200자 이하, 본문 없이도 된다)이고 없거나 비어 있으면 "PG에서 확인하고 처리함"이다. 이 호출은 PG를 부르지 않는다. 승인 ③처럼 회원 행을 잠근 뒤 시도를 읽어 같은 시도를 동시에 처리해도 한쪽만 바뀐다.
 - **보상 중 중복 승인은 막힌다.** 시도가 `APPROVING`인 동안 같은 시도의 둘째 승인은 이미 막혀 있다(#249). 보상이 끝나 `CANCELED`가 되면 그 시도는 다시 승인할 수 없다.
 
 (고침 #274: #249-S12의 "자동 취소는 하지 않는다"를 바꾼다. 저장 실패 때 PG 취소를 시도하고 결과를 시도 상태로 남긴다.)
 
 ## DB 변경
-`payment_attempts.status`의 허용 값에 `CANCELED`, `NEEDS_REVIEW`를 더한다. 테이블이 이미 있는 DB(테스트 서버, 로컬 `docker compose`)에서 배포 전에 한 번 실행한다. 비어 있는 새 DB(CI)는 Hibernate가 새 값까지 넣어 만든다.
+`payment_attempts.status`의 허용 값에 `CANCELED`, `NEEDS_REVIEW`, `RESOLVED`를 더한다. `resolved_by`·`resolve_reason` 컬럼은 `ddl-auto: update`가 더한다. `RESOLVED`는 #281 PR(#294)에서 더했으므로, 그 전에 이 SQL을 실행했다면 #294를 배포하기 전에 한 번 더 실행한다(몇 번 실행해도 같다). 테이블이 이미 있는 DB(테스트 서버, 로컬 `docker compose`)에서 배포 전에 한 번 실행한다. 비어 있는 새 DB(CI)는 Hibernate가 새 값까지 넣어 만든다.
 
 ```sql
 alter table payment_attempts drop constraint if exists payment_attempts_status_check;
 alter table payment_attempts add constraint payment_attempts_status_check
-  check (status in ('PENDING','APPROVING','APPROVED','FAILED','CANCELED','NEEDS_REVIEW'));
+  check (status in ('PENDING','APPROVING','APPROVED','FAILED','CANCELED','NEEDS_REVIEW','RESOLVED'));
 ```
 
 실행하지 않으면 PG 취소는 나가는데 시도 상태 저장이 제약에 막혀 시도가 `APPROVING`으로 남고, 15분 뒤 운영자 목록에 취소가 안 된 건처럼 보인다.
@@ -38,8 +39,9 @@ alter table payment_attempts add constraint payment_attempts_status_check
 | 메서드 | 경로 | 설명 |
 | --- | --- | --- |
 | `GET` | `/api/v1/admin/payment-attempts/stuck` | 오래 멈춘 `APPROVING`·`NEEDS_REVIEW` 시도 목록. 운영자만 |
+| `POST` | `/api/v1/admin/payment-attempts/{attemptId}/resolve` | 멈춘 시도를 처리 완료(`RESOLVED`)로 바꿈. 본문 `{ "reason": "…" }`(선택). 운영자만 |
 
-응답 항목: `attemptId`, `orderId`, `provider`, `amount`, `status`, `userEmail`(운영자가 회원을 찾는 용도), `pgTransactionId`(운영자가 PG에서 직접 취소할 때 쓰는 거래 식별자), `createdAt`, `updatedAt`(오프셋 포함, [server-time.md](../../server-time.md)). 목록은 짧아서 페이지를 나누지 않는다.
+응답 항목: `attemptId`, `orderId`, `provider`, `amount`, `status`, `userEmail`(운영자가 회원을 찾는 용도), `pgTransactionId`(운영자가 PG에서 직접 취소할 때 쓰는 거래 식별자), `createdAt`, `updatedAt`(오프셋 포함, [server-time.md](../../server-time.md)). 목록은 짧아서 페이지를 나누지 않는다. 처리 완료 응답도 같은 모양이고 `status`가 `RESOLVED`다. 없는 시도는 404, 201자 이상 사유는 400.
 
 ## 시나리오
 
@@ -92,6 +94,17 @@ alter table payment_attempts add constraint payment_attempts_status_check
 - Then  원래 예외가 나고 PG 취소는 불리지 않는다
 - Then  시도는 `APPROVED`이고 구독이 만들어져 있다
 
+#274-S10 운영자가 멈춘 시도를 처리 완료로 바꾸면 처리한 운영자와 사유가 남고 조회에서 빠진다 [테스트]
+- Given `NEEDS_REVIEW` 시도, 기준 시간보다 오래된 `APPROVING` 시도
+- When  운영자가 사유를 적어(앞뒤 공백 포함), 빈 본문으로, 본문 없이 처리 완료를 부른다
+- Then  200이고 시도는 `RESOLVED`, `resolved_by`는 그 운영자다. `resolve_reason`은 공백을 지운 사유이거나 "PG에서 확인하고 처리함"이다
+- Then  조회 목록에서 빠진다
+
+#274-S11 처리 완료로 바꿀 수 없는 경우를 거절한다 [테스트]
+- When  방금 `APPROVING`이 된 시도, `APPROVED`·`CANCELED`·이미 `RESOLVED`인 시도를 처리한다
+- Then  409 `PAYMENT_ATTEMPT_NOT_RESOLVABLE`이고 바뀌지 않는다. 없는 시도는 404
+- 사유가 201자면 400이고 200자면 된다. 일반 회원은 403, 토큰이 없으면 401
+
 ## 범위 밖
 환불(#275), 운영자 처리자 기록(#276), 운영자 화면, 멈춘 시도를 주기적으로 다시 처리하는 스케줄러, 부분 취소.
 
@@ -102,6 +115,7 @@ alter table payment_attempts add constraint payment_attempts_status_check
 4. 멈춘 시도 조회 서비스·컨트롤러·응답 DTO
 5. 테스트: 위 `[테스트]` 시나리오, `PgPaymentTest`의 #249-S12를 이 이슈의 동작에 맞게 고침
 6. `[직접]` 확인(S8), 문서 정리
+7. PR #277 리뷰 반영: 멈춘 시도 처리 완료 API(`RESOLVED`, 처리 운영자·사유)와 S10·S11 테스트
 
 ## 가정
 - 토스 취소는 `POST https://api.tosspayments.com/v1/payments/{paymentKey}/cancel`이고 본문은 `cancelReason`(필수, 200자 이하)이다. 성공 응답은 Payment 객체이며 전액 취소 뒤 `status`가 `CANCELED`다(공식 문서, 2026-11-21 확인). 테스트 키로 승인한 결제를 이 요청(멱등 키 포함)으로 취소해 HTTP 200, `status: CANCELED`를 확인했고, 같은 멱등 키로 다시 불러도 같은 결과가 돌아왔다(2026-11-21).

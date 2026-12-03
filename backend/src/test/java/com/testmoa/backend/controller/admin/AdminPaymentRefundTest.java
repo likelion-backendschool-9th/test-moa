@@ -44,6 +44,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
@@ -178,6 +179,8 @@ class AdminPaymentRefundTest {
         assertEquals("REFUNDED", paymentStatus(payment.getId()));
         assertEquals("CANCELLED", subscriptionStatus(payment.getSubscription()));
         assertEquals(walletsBefore, walletCount());
+        // 환불 시각이 결제 행에 남는다
+        assertNotNull(jdbc.queryForObject("select refunded_at from payments where id = ?", LocalDateTime.class, payment.getId()));
     }
 
     @Test
@@ -273,16 +276,36 @@ class AdminPaymentRefundTest {
     }
 
     @Test
-    @DisplayName("#275-S7 같은 회원의 다른 구독은 환불로 해제되지 않는다")
-    void otherSubscriptionStays() throws Exception {
+    @DisplayName("#275-S7 같은 회원의 다른 구독은 해제되지 않고, 환불한 기간 뒤에 이어진 구독은 비게 된 만큼 앞으로 당겨진다")
+    void otherSubscriptionStaysAndMovesEarlier() throws Exception {
         Payment first = kakaoPayment();
         Subscription second = subscription(first.getSubscription().getEndAt());
         payment(second, Payment.Method.CASH, PaymentProvider.KAKAO_PAY, "T-SECOND");
+        LocalDateTime before = LocalDateTime.now();
 
         refund(admin, first.getId()).andExpect(status().isOk());
 
+        LocalDateTime after = LocalDateTime.now();
         assertEquals("CANCELLED", subscriptionStatus(first.getSubscription()));
         assertEquals("ACTIVE", subscriptionStatus(second));
+        // 뒤 구독은 환불한 순간부터 시작하고 길이(30일)는 그대로다
+        LocalDateTime start = jdbc.queryForObject("select start_at from subscriptions where id = ?", LocalDateTime.class, second.getId());
+        LocalDateTime end = jdbc.queryForObject("select end_at from subscriptions where id = ?", LocalDateTime.class, second.getId());
+        assertTrue(!start.isBefore(before.minusSeconds(1)) && !start.isAfter(after.plusSeconds(1)), "start=" + start);
+        assertEquals(start.plusDays(30), end);
+    }
+
+    @Test
+    @DisplayName("#275-S12 이미 끝난 구독의 결제를 환불하면 뒤 구독은 당기지 않는다")
+    void endedRefundDoesNotMoveLater() throws Exception {
+        Payment ended = payment(subscription(LocalDateTime.now().minusDays(40)), Payment.Method.CASH, PaymentProvider.KAKAO_PAY, "T-ENDED");
+        Subscription current = subscription(LocalDateTime.now().minusDays(5));
+        payment(current, Payment.Method.CASH, PaymentProvider.KAKAO_PAY, "T-CURRENT");
+        LocalDateTime startBefore = jdbc.queryForObject("select start_at from subscriptions where id = ?", LocalDateTime.class, current.getId());
+
+        refund(admin, ended.getId()).andExpect(status().isOk());
+
+        assertEquals(startBefore, jdbc.queryForObject("select start_at from subscriptions where id = ?", LocalDateTime.class, current.getId()));
     }
 
     @Test

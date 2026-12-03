@@ -186,13 +186,13 @@ class AdminRefundResolveTest {
     }
 
     @Test
-    @DisplayName("#281-S3 PG에서 취소되지 않았다고 정리하면 REFUND_FAILED로 돌아가 구독은 그대로이고 다시 환불할 수 있다")
+    @DisplayName("#281-S3 PG에서 취소되지 않았다고 정리하면 COMPLETED로 돌아가 구독은 그대로이고 다시 환불할 수 있다")
     void resolveNotCanceled() throws Exception {
         Payment payment = payment("REFUNDING", 30);
 
         resolve(admin, payment.getId(), false)
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.status").value("REFUND_FAILED"));
+                .andExpect(jsonPath("$.data.status").value("COMPLETED"));
         assertNull(jdbc.queryForObject("select refunded_by from payments where id = ?", Long.class, payment.getId()));
         assertEquals("ACTIVE", subscriptionStatus(payment));
 
@@ -203,15 +203,18 @@ class AdminRefundResolveTest {
     }
 
     @Test
-    @DisplayName("#281-S3 이미 REFUND_FAILED인 결제에 canceled=false를 보내도 바뀌지 않고 200이다")
+    @DisplayName("#281-S3 REFUND_FAILED인 결제에 canceled=false를 보내면 COMPLETED가 되어 조회에서 빠진다")
     void resolveNotCanceledOnRefundFailed() throws Exception {
         Payment payment = payment("REFUND_FAILED", 30);
 
         resolve(admin, payment.getId(), false)
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.status").value("REFUND_FAILED"));
-        assertEquals("REFUND_FAILED", paymentStatus(payment.getId()));
+                .andExpect(jsonPath("$.data.status").value("COMPLETED"));
+        assertEquals("COMPLETED", paymentStatus(payment.getId()));
         assertEquals("ACTIVE", subscriptionStatus(payment));
+        mvc.perform(get(STUCK).header("Authorization", bearer(admin)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data[?(@.paymentId == " + payment.getId() + ")]").isEmpty());
     }
 
     @Test
